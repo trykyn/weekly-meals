@@ -1668,10 +1668,13 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     if (!picks.length) return;
     // Remember this menu's 재료 for next time.
     const day = clone(days[shopping.key]);
-    const target = (day[shopping.meal] || []).find((x) => x.id === shopping.id);
+    const meal = day[shopping.meal] || [];
+    const target = meal.find((x) => x.id === shopping.id);
     if (target) {
       target.ing = { list: shopping.list.map((x) => ({ name: x.name, amount: x.amount })) };
-      target.shopped = true;
+      // The same dish for 어른 and 아이 in this meal is one pot, so it is shopped for too
+      // (otherwise 모아서 장보기 would buy its 재료 again).
+      for (const x of meal) if (x === target || samePot(x, target)) x.shopped = true;
       saveDay(shopping.key, day);
     }
     // Only the amount goes along as the memo; the menu's name stays out of the 장보기 app.
@@ -1912,7 +1915,11 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
   // Keeps 재료 on a menu's entry in the plan, where 메뉴 기억 and 🛒 find them.
   function rememberIngredients(key, name, list, url) {
     const day = clone(days[key]);
-    const target = MEALS.flatMap((m) => day[m.key] || []).reverse().find((x) => normName(x.text) === normName(name));
+    // The menu with this link, else one of that name without a link of its own (its link came from
+    // 메뉴 기억). Never another link's menu: menus saved with only a link all share a name like "유튜브 영상".
+    const all = MEALS.flatMap((m) => day[m.key] || []).reverse();
+    const target = (url && all.find((x) => x.url === url))
+      || all.find((x) => normName(x.text) === normName(name) && (!x.url || x.url === url));
     if (!target) return;
     target.ing = { list };
     if (!target.url && url) target.url = url;
@@ -2147,6 +2154,9 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
   let gatherOpen = false, gatherDays = new Set(), gatherWithShopped = false, gatherReading = 0, gatherAdded = null;
   const gatherChoice = new Map(); // 재료 the person ticked or unticked themselves
 
+  // Two menus in one meal are the same pot (어른 and 아이 eating the same dish) when the names match and
+  // their links don't differ ("유튜브 영상" + "유튜브 영상" with two different videos are two dishes).
+  const samePot = (a, b) => normName(a.text) === normName(b.text) && (!a.url || !b.url || a.url === b.url);
   const menusOn = (keys) => keys.flatMap((k) => MEALS.flatMap((m) => ((days[k] || {})[m.key] || []).map((it) => ({ key: k, meal: m.key, it }))));
 
   function openGather() {
@@ -2186,15 +2196,14 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
   function gatherList() {
     const lib = menuLibrary();
     const menus = menusOn([...gatherDays].sort()).filter((m) => gatherWithShopped || !m.it.shopped);
-    const merged = new Map(), known = [], unknown = [], cooked = new Set();
+    const merged = new Map(), known = [], unknown = [], cooked = [];
     for (const m of menus) {
       const list = ingredientsOf(m.it, lib);
       if (!list) { unknown.push(m); continue; }
       known.push(m);
       // The same dish for 어른 and 아이 in one meal is one pot: count its 재료 once.
-      const pot = `${m.key}|${m.meal}|${normName(m.it.text)}`;
-      if (cooked.has(pot)) continue;
-      cooked.add(pot);
+      if (cooked.some((c) => c.key === m.key && c.meal === m.meal && samePot(c.it, m.it))) continue;
+      cooked.push(m);
       for (const g of list) {
         const k = normName(g.name);
         const e = merged.get(k) || { key: k, name: g.name, amounts: [], menus: [] };
