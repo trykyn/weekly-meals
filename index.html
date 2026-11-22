@@ -217,6 +217,12 @@ a.item-main .txt {
 }
 .item-tools svg { width: 15px; height: 15px; }
 .item-tools button:hover { background: var(--yolk-soft); color: var(--ink); }
+/* Touch screens: bigger 🛒 and ✏️ so a finger doesn't hit the wrong one; the negative margin keeps the row height. */
+@media (pointer: coarse) {
+  .item-tools { gap: 4px; margin: -5px -4px -5px 0; }
+  .item-tools button { width: 38px; height: 38px; border-radius: 10px; }
+  .item-tools svg { width: 18px; height: 18px; }
+}
 .item-tools .item-cart { color: var(--yolk-strong); }
 /* Wide screens with a mouse: the tools float over the name on hover, so narrow day columns keep the full name. */
 @media (hover: hover) and (min-width: 901px) {
@@ -447,8 +453,11 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     padding: 20px max(18px, env(safe-area-inset-right, 0px)) max(20px, env(safe-area-inset-bottom, 0px)) max(18px, env(safe-area-inset-left, 0px));
   }
 }
+/* Tapping outside a window with a half-written menu: a small shake instead of closing. */
+.sheet.nudge { animation: nudge .35s; }
+@keyframes nudge { 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
 @media (prefers-reduced-motion: reduce) {
-  .sheet { animation: none; }
+  .sheet, .sheet.nudge { animation: none; }
   .slot { transition: none; }
 }
 </style>
@@ -588,7 +597,7 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     <div class="meal-pick" role="radiogroup" aria-label="끼니" id="meal-pick"></div>
     <div class="day-pick-wrap" id="day-pick-wrap">
       <div class="day-pick-head">
-        <span>날짜<small>여러 날 고를 수 있어요</small></span>
+        <span>날짜<small id="day-pick-note">여러 날 고를 수 있어요</small></span>
         <button type="button" class="chip-link" id="pick-weekdays">월–금 모두</button>
       </div>
       <div class="day-pick" id="day-pick" role="group" aria-label="날짜 선택"></div>
@@ -787,18 +796,25 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
   const EXPIRED = '로그인이 만료됐어요. 로그아웃했다가 다시 로그인해 주세요.';
 
   // Windows: opening one locks the page behind it. Each closes with its 닫기 button, by tapping outside
-  // it, or with Escape (the first open one, in the order registered).
+  // it, or with Escape (the first open one, in the order registered). keep() true = something half-written
+  // would be lost: tapping outside or Escape then only shakes the window, and onKeep says why.
   const closers = new Map();
   function showSheet(backdrop) { backdrop.hidden = false; document.documentElement.style.overflow = 'hidden'; }
   function hideSheet(backdrop) { backdrop.hidden = true; document.documentElement.style.overflow = ''; }
-  function closable(backdrop, close, closeBtnId) {
-    closers.set(backdrop, close);
-    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+  function closable(backdrop, close, closeBtnId, keep, onKeep) {
+    const soft = () => {
+      if (!keep || !keep()) { close(); return; }
+      const box = backdrop.firstElementChild;
+      box.classList.remove('nudge'); void box.offsetWidth; box.classList.add('nudge');
+      if (onKeep) onKeep();
+    };
+    closers.set(backdrop, soft);
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) soft(); });
     document.getElementById(closeBtnId).addEventListener('click', close);
   }
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    for (const [backdrop, close] of closers) if (!backdrop.hidden) { close(); return; }
+    for (const [backdrop, soft] of closers) if (!backdrop.hidden) { soft(); return; }
   });
 
   function renderItem(it, key, meal, kidFirst) {
@@ -1013,13 +1029,16 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     document.getElementById('sheet-when').textContent = `${monthDay(d)} ${dowName(d)}요일`;
     form.elements.meal.value = meal;
     buildDayPick(key);
-    document.getElementById('day-pick-wrap').hidden = !!item;
+    // Editing: one day only, so picking another day moves the menu there.
+    document.getElementById('day-pick-note').textContent = item ? '다른 날을 누르면 그날로 옮겨요' : '여러 날 고를 수 있어요';
+    document.getElementById('pick-weekdays').hidden = !!item;
     const src = item || prefill || {};
     const forKid = item ? !!item.kid : !!(prefill && prefill.kid);
     fText.value = forKid ? '' : src.text || '';
     fUrl.value = forKid ? '' : src.url || '';
     fKid.value = forKid ? src.text || '' : '';
     fKidUrl.value = forKid ? src.url || '' : '';
+    delete fText.dataset.auto; delete fKid.dataset.auto;
     fDelete.hidden = !item;
     fDelete.classList.remove('armed'); fDelete.textContent = '삭제';
     resetPhotoIng();
@@ -1027,9 +1046,17 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     renderSuggest(fKid, fKidSuggest, true);
     updateHint();
     updateKidHint();
+    draftAtOpen = draft();
     showSheet(sheet);
     setTimeout(() => (forKid ? fKid : fText).focus(), 30);
+    // A menu saved with only a link is called "유튜브 영상": offer the video's title instead.
+    if (item && item.url && item.text === defaultLabel(item.url)) titleFromLink(forKid ? fKid : fText, forKid ? fKidUrl : fUrl);
   }
+  // Everything written in the window, to tell whether closing it would lose something.
+  let draftAtOpen = '';
+  const draft = () => JSON.stringify([fText.value, fUrl.value, fKid.value, fKidUrl.value, !!photoIng.adult, !!photoIng.kid,
+    form.elements.meal.value, [...dayPick.querySelectorAll('input:checked')].map((x) => x.value)]);
+  const editorChanged = () => !!editing && draft() !== draftAtOpen;
   // Day checkboxes for the week of the clicked date; the clicked day starts checked.
   const dayPick = document.getElementById('day-pick');
   function buildDayPick(key) {
@@ -1044,6 +1071,13 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
       dayPick.append(box, label);
     }
   }
+  // Editing a menu: the days work as one choice (where the menu goes), and one stays picked.
+  dayPick.addEventListener('change', (e) => {
+    if (!editing || !editing.id) return;
+    for (const x of dayPick.querySelectorAll('input')) x.checked = x === e.target;
+    const d = fromKey(e.target.value);
+    document.getElementById('sheet-when').textContent = `${monthDay(d)} ${dowName(d)}요일${e.target.value === editing.key ? '' : '로 옮겨요'}`;
+  });
   document.getElementById('pick-weekdays').addEventListener('click', () => {
     const weekdays = [...dayPick.querySelectorAll('input[data-weekday]')];
     const allOn = weekdays.every((x) => x.checked);
@@ -1073,7 +1107,9 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     }
     const url = normUrl(raw);
     if (url === null) { hintEl.textContent = BAD_URL; hintEl.classList.add('err'); return; }
-    hintEl.replaceChildren(linkIcon(url), `${PLATFORM_NAME[platform(url)]} 링크 · 주소는 숨기고 메뉴 이름을 누르면 열려요`);
+    const titled = nameInput.dataset.auto && nameInput.value === nameInput.dataset.auto;
+    hintEl.replaceChildren(linkIcon(url), titled ? `${PLATFORM_NAME[platform(url)]} 제목을 메뉴 이름으로 넣었어요 · 고쳐도 돼요`
+      : `${PLATFORM_NAME[platform(url)]} 링크 · 주소는 숨기고 메뉴 이름을 누르면 열려요`);
   }
   const updateHint = (errText) => writeHint(fHint, fText, fUrl, errText);
   const updateKidHint = (errText) => {
@@ -1090,10 +1126,28 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
       nameInput.value = nameInput.value.replace(m[0], '').replace(/\s{2,}/g, ' ').trim();
     }
   }
-  fText.addEventListener('input', () => { takeLink(fText, fUrl); renderSuggest(fText, fSuggest, false); updateHint(); });
-  fKid.addEventListener('input', () => { takeLink(fKid, fKidUrl); renderSuggest(fKid, fKidSuggest, true); updateKidHint(); });
-  fUrl.addEventListener('input', () => updateHint());
-  fKidUrl.addEventListener('input', () => updateKidHint());
+  fText.addEventListener('input', () => { takeLink(fText, fUrl); renderSuggest(fText, fSuggest, false); updateHint(); titleFromLink(fText, fUrl); });
+  fKid.addEventListener('input', () => { takeLink(fKid, fKidUrl); renderSuggest(fKid, fKidSuggest, true); updateKidHint(); titleFromLink(fKid, fKidUrl); });
+  fUrl.addEventListener('input', () => { updateHint(); titleFromLink(fText, fUrl); });
+  fKidUrl.addEventListener('input', () => { updateKidHint(); titleFromLink(fKid, fKidUrl); });
+
+  // A link with no menu name: once the link is read, its title (video, Notion page, blog post) becomes the
+  // name, and the 재료 found are kept for saving. Waits a moment so typing a link doesn't read every letter.
+  const titleTimers = new Map();
+  function titleFromLink(nameInput, urlInput) {
+    clearTimeout(titleTimers.get(nameInput));
+    const url = normUrl(urlInput.value);
+    const blank = () => !nameInput.value.trim() || nameInput.value.trim() === defaultLabel(url);
+    if (!url || !connected() || !blank()) return;
+    titleTimers.set(nameInput, setTimeout(async () => {
+      const r = await readLink(url).catch(() => null);
+      if (!r || !r.title || !editing || normUrl(urlInput.value) !== url || !blank()) return;
+      const untouched = draft() === draftAtOpen;
+      nameInput.value = nameInput.dataset.auto = r.title;
+      if (untouched) draftAtOpen = draft(); // a title filled in by itself isn't the person's writing
+      (nameInput === fKid ? updateKidHint : updateHint)();
+    }, 400));
+  }
 
   // Past menus matching what is typed, most-used first (kids' menus first in the 아이 field).
   function renderSuggest(input, box, kidFirst) {
@@ -1140,7 +1194,7 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
       const memo = remembered(m.text);
       const useUrl = m.url || (memo && memo.url) || '';
       // 재료 read from a photo now win over ones remembered from before.
-      const ing = m.photoIng || (memo && memo.ing && (!memo.url || memo.url === useUrl) ? memo.ing : null);
+      const ing = m.photoIng || (memo && memo.ing && (!memo.url || memo.url === useUrl) ? memo.ing : null) || linkFound(useUrl);
       return { text: m.text, url: useUrl, kid: m.kid, ing };
     };
     const newEntry = (m) => {
@@ -1165,25 +1219,31 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
         return;
       }
       const prev = findItem(editing.key, editing.meal, editing.id);
-      const day = prepared(editing.key);
+      const key = editing.key;
+      const day = prepared(key);
       const list = day[editing.meal];
       const idx = list.findIndex((x) => x.id === editing.id);
       if (idx >= 0) list.splice(idx, 1);
+      // Another day picked: the menu (and a menu added in the other field) goes to that day.
+      const toKey = (dayPick.querySelector('input:checked') || {}).value || key;
+      const dest = toKey === key ? day : prepared(toKey);
       if (mine.text || mine.url) {
         const updated = { id: editing.id, text: mine.text || defaultLabel(mine.url), url: mine.url };
         if (editing.kid) updated.kid = true;
         if (mine.photo) updated.ing = mine.photo;
         else if (prev && prev.ing && prev.url === mine.url) updated.ing = prev.ing;
+        else if (linkFound(mine.url)) updated.ing = linkFound(mine.url);
         if (prev && prev.shopped && prev.ing && updated.ing === prev.ing) updated.shopped = true;
-        if (meal === editing.meal && idx >= 0) list.splice(idx, 0, updated);
-        else day[meal].push(updated);
+        if (dest === day && meal === editing.meal && idx >= 0) list.splice(idx, 0, updated);
+        else dest[meal].push(updated);
       }
       if (other.text || other.url) {
-        day[meal].push(newEntry(withMemory({ text: other.text || defaultLabel(other.url), url: other.url, kid: !editing.kid, photoIng: other.photo })));
+        dest[meal].push(newEntry(withMemory({ text: other.text || defaultLabel(other.url), url: other.url, kid: !editing.kid, photoIng: other.photo })));
       }
-      const key = editing.key;
       closeEditor();
       saveDay(key, day);
+      if (dest !== day) saveDay(toKey, dest);
+      nameLater(toKey, [mine.url, other.url]);
       return;
     }
 
@@ -1199,6 +1259,7 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
       const day = prepared(k);
       for (const m of entries) day[meal].push(newEntry(m));
       saveDay(k, day);
+      nameLater(k, entries.map((m) => m.url));
     }
   });
 
@@ -1214,7 +1275,7 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     closeEditor();
     saveDay(key, day);
   });
-  closable(sheet, closeEditor, 'f-cancel');
+  closable(sheet, closeEditor, 'f-cancel', editorChanged, () => updateHint('적던 메뉴가 있어요. 저장하거나 취소를 눌러 주세요'));
 
   /* ---------- 장보기: 재료 from the menu's link into the 장보기 app (no AI, no cost) ---------- */
   // Browsers can't read Notion/YouTube/Instagram pages from here, so a small free server (worker/) fetches
@@ -1341,6 +1402,33 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
   }
   window.parseIngredients = parseIngredients; // handy for checking a recipe text in the console
 
+  // Amounts of one 재료 from several menus, added up where the unit is the same: "1개", "2개" → "3개";
+  // "1/4모", "1/4모" → "1/2모". Different units and words stay side by side: "1개 + 200g + 약간".
+  function sumAmounts(amounts) {
+    const FRAC = { '½': 1 / 2, '¼': 1 / 4, '¾': 3 / 4, '⅓': 1 / 3, '⅔': 2 / 3, '⅛': 1 / 8 };
+    const parts = []; // { unit, n, texts } or { word }
+    for (const raw of amounts) {
+      const text = String(raw || '').trim();
+      if (!text) continue;
+      const s = text.replace(/\s+/g, '');
+      let n = null, unit = '', m;
+      if ((m = s.match(/^(\d+)\/(\d+)(\D*)$/)) && +m[2]) { n = m[1] / m[2]; unit = m[3]; }
+      else if ((m = s.match(/^(\d+(?:\.\d+)?)?([½¼¾⅓⅔⅛])?(\D*)$/)) && (m[1] || m[2])) { n = (+m[1] || 0) + (FRAC[m[2]] || 0); unit = m[3]; }
+      if (/[~\-–/(),]/.test(unit)) n = null; // "1~2개", "1개(200g)": left as written
+      if (n === null) { if (!parts.some((p) => p.word === text)) parts.push({ word: text }); continue; }
+      unit = unit === 'T' || unit === 't' ? unit : unit.toLowerCase(); // T = 큰술, t = 작은술
+      const same = parts.find((p) => p.texts && p.unit === unit);
+      if (same) { same.n += n; same.texts.push(text); } else parts.push({ unit, n, texts: [text] });
+    }
+    const SHOW = [[1 / 2, '1/2'], [1 / 3, '1/3'], [2 / 3, '2/3'], [1 / 4, '1/4'], [3 / 4, '3/4']];
+    const num = (n) => {
+      const f = n < 1 && SHOW.find(([v]) => Math.abs(v - n) < 0.01);
+      return f ? f[1] : String(Math.round(n * 100) / 100);
+    };
+    return parts.map((p) => p.word || (p.texts.length === 1 ? p.texts[0] : num(p.n) + p.unit)).join(' + ');
+  }
+  window.sumAmounts = sumAmounts;
+
   const shop = document.getElementById('shop');
   const shopBody = document.getElementById('shop-body');
   const shopAdd = document.getElementById('shop-add');
@@ -1418,6 +1506,7 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
       const { ok, status, data } = await callReader('/read', shopping.url);
       if (seq !== shopSeq || !shopping) return;
       if (!ok || !data) { setList(shopping.list, status === 401 ? 'expired' : 'read-failed'); return; }
+      if (data.title && shopping.key) applyLink(shopping.key, shopping.url, { title: cleanTitle(data.title), list: [] });
       const found = parseIngredients(data.text);
       if (found.length) setList(found, 'found');
       else setList(shopping.list, !data.read ? (data.kind === 'instagram' ? 'insta-blocked' : 'read-failed') : 'no-section');
@@ -1902,10 +1991,55 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
   }
 
   /* ---------- reading 재료 from a link (shared by 남은 재료 and 모아서 장보기) ---------- */
+  // Each link is read once per visit: { title, list } (title cleaned up to be a menu name).
+  const linkReads = new Map(), linkDone = new Map();
+  function readLink(url) {
+    if (!linkReads.has(url)) {
+      const p = callReader('/read', url).then(({ ok, status, data }) => {
+        if (!ok || !data) throw new Error('read ' + status);
+        const r = { title: cleanTitle(data.title), list: parseIngredients(data.text) };
+        linkDone.set(url, r);
+        return r;
+      });
+      p.catch(() => linkReads.delete(url)); // a failed read is tried again next time
+      linkReads.set(url, p);
+    }
+    return linkReads.get(url);
+  }
+  // 재료 already read from this link (no waiting), as a menu's ing.
+  const linkFound = (url) => { const r = url && linkDone.get(url); return r && r.list.length ? { list: r.list } : null; };
+  // "초간단 김치찌개 황금레시피 | 백종원 #shorts" → "초간단 김치찌개 황금레시피"
+  function cleanTitle(t) {
+    let s = String(t || '').replace(/#\S+/g, ' ').replace(/\s*[-|]\s*YouTube\s*$/i, '').replace(/\s+/g, ' ').trim();
+    const head = s.split(/\s*[|｜]\s*/)[0].trim(); // channel names and tags usually come after a |
+    if (head.length >= 2) s = head;
+    s = s.replace(/^[\s\-–—:·]+|[\s\-–—:·]+$/g, '');
+    return [...s].slice(0, 60).join('').trim();
+  }
+  // Menus with this link on that day: a "유튜브 영상" name becomes the link's title, and 재료 are kept
+  // where the menu has none yet.
+  function applyLink(key, url, r) {
+    const day = clone(days[key]);
+    let changed = false;
+    for (const m of MEALS) for (const x of day[m.key] || []) {
+      if (x.url !== url) continue;
+      if (r.title && x.text === defaultLabel(url)) { x.text = r.title; changed = true; }
+      if (r.list.length && !(x.ing && x.ing.list && x.ing.list.length)) { x.ing = { list: r.list }; changed = true; }
+    }
+    if (changed) saveDay(key, day);
+  }
+  // After saving: reads the new menus' links in the background, so a link-only menu gets its name and
+  // the 재료 are ready before 🛒 or 모아서 장보기 asks.
+  function nameLater(key, urls) {
+    if (!connected()) return;
+    for (const url of new Set(urls.filter(Boolean))) {
+      const day = days[key] || {};
+      const needs = MEALS.some((m) => (day[m.key] || []).some((x) => x.url === url && (x.text === defaultLabel(url) || !(x.ing && x.ing.list && x.ing.list.length))));
+      if (needs) readLink(url).then((r) => applyLink(key, url, r), (err) => console.warn('read', url, err));
+    }
+  }
   async function readLinkIngredients(url) {
-    const { ok, status, data } = await callReader('/read', url);
-    if (!ok || !data) throw new Error('read ' + status);
-    return { list: parseIngredients(data.text) };
+    return { list: (await readLink(url)).list };
   }
   // Runs jobs three at a time.
   async function inBatches(items, job) {
@@ -1930,8 +2064,9 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
   async function readAndRemember(key, name, url) {
     triedLinks.add(url);
     try {
-      const { list } = await readLinkIngredients(url);
-      if (list.length) rememberIngredients(key, name, list, url);
+      const r = await readLink(url);
+      if (r.list.length) rememberIngredients(key, name, r.list, url);
+      if (r.title) applyLink(key, url, { title: r.title, list: [] });
     } catch (err) { console.warn('read', url, err); }
   }
   // A menu's 재료 (🛒, 모아서 장보기): its own, else the ones remembered for its name and link,
@@ -2274,7 +2409,7 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
       const box = el('input', { type: 'checkbox', id: 'g-ing-' + i });
       box.checked = it.on;
       box.addEventListener('change', () => { gatherChoice.set(it.key, box.checked); it.on = box.checked; updateGatherCount(); });
-      ul.append(ingRow(box, it.name, it.why, it.amounts.join(' + '), it.menus.join(', ')));
+      ul.append(ingRow(box, it.name, it.why, sumAmounts(it.amounts), it.menus.join(', ')));
     });
     gatherBody.append(ul);
     const updateGatherCount = () => setAddCount(gatherAdd, items.filter((x) => x.on).length);
@@ -2288,7 +2423,7 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
       const picks = items.filter((x) => x.on);
       if (!picks.length) return;
       // The 장보기 memo holds only the amount, like the single-menu 🛒 (no menu names).
-      gatherAdded = window.cloud.addToShopping(picks.map((e) => ({ name: e.name, note: e.amounts.join(' + ') })));
+      gatherAdded = window.cloud.addToShopping(picks.map((e) => ({ name: e.name, note: sumAmounts(e.amounts) })));
       // Mark the menus whose 재료 were gathered as shopped.
       const byDay = new Map();
       for (const m of known) { if (!byDay.has(m.key)) byDay.set(m.key, new Set()); byDay.get(m.key).add(m.it.id); }

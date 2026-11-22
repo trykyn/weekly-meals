@@ -83,6 +83,31 @@ const ocrCases = [
   { name: 'numbers with units and times stay as they are', text: '21:09\n두부 1/2모, 계란 2개, 감자 100g, 80% 정도', want: '21:09\n두부 1/2모, 계란 2개, 감자 100g, 80% 정도' },
 ];
 
+// 모아서 장보기: amounts of one 재료 from several menus, added up when the unit matches.
+const sStart = html.indexOf('  function sumAmounts');
+const sEnd = html.indexOf('  window.sumAmounts = sumAmounts;');
+if (sStart < 0 || sEnd < 0) throw new Error('sumAmounts not found in index.html');
+const sumAmounts = new Function(`${html.slice(sStart, sEnd)}\nreturn sumAmounts;`)();
+const sumCases = [
+  { name: 'same unit added up', amounts: ['1개', '2개'], want: '3개' },
+  { name: 'fractions added up', amounts: ['1/4모', '1/4모'], want: '1/2모' },
+  { name: 'fraction and whole', amounts: ['1/2개', '1개'], want: '1.5개' },
+  { name: 'different units and words side by side, words once', amounts: ['1개', '200g', '약간', '약간', '1개'], want: '2개 + 200g + 약간' },
+  { name: 'T (큰술) and t (작은술) kept apart; spaces ignored', amounts: ['1T', '1 T', '1t'], want: '2T + 1t' },
+  { name: 'ranges and one amount left as written', amounts: ['1~2개', '1/5'], want: '1~2개 + 1/5' },
+];
+
+// A link's title as a menu name.
+const tStart = html.indexOf('  function cleanTitle');
+const tEnd = html.indexOf('  // Menus with this link on that day');
+if (tStart < 0 || tEnd < 0) throw new Error('cleanTitle not found in index.html');
+const cleanTitle = new Function(`${html.slice(tStart, tEnd)}\nreturn cleanTitle;`)();
+const titleCases = [
+  { name: 'hashtags and channel after | dropped', text: '초간단 김치찌개 황금레시피 | 백종원 #shorts', want: '초간단 김치찌개 황금레시피' },
+  { name: '" - YouTube" dropped', text: '계란볶음밥 만들기 - YouTube', want: '계란볶음밥 만들기' },
+  { name: 'empty stays empty', text: '', want: '' },
+];
+
 let failed = 0;
 for (const c of cases) {
   const got = show(parseIngredients(c.text));
@@ -94,10 +119,20 @@ for (const c of ocrCases) {
   if (got === c.want) console.log(`ok    photo: ${c.name}`);
   else { failed++; console.log(`FAIL  photo: ${c.name}\n      want: ${c.want}\n      got:  ${got}`); }
 }
+for (const c of sumCases) {
+  const got = sumAmounts(c.amounts);
+  if (got === c.want) console.log(`ok    amounts: ${c.name}`);
+  else { failed++; console.log(`FAIL  amounts: ${c.name}\n      want: ${c.want}\n      got:  ${got}`); }
+}
+for (const c of titleCases) {
+  const got = cleanTitle(c.text);
+  if (got === c.want) console.log(`ok    title: ${c.name}`);
+  else { failed++; console.log(`FAIL  title: ${c.name}\n      want: ${c.want}\n      got:  ${got}`); }
+}
 // Older iPhones (Safari before iOS 16.4) can't parse regex lookbehind; one in the page stops the whole app.
 const lookbehind = html.match(/.*\(\?<[=!].*/);
 if (lookbehind) { failed++; console.log(`FAIL  no regex lookbehind in index.html (older iPhones can't load it)\n      ${lookbehind[0].trim()}`); }
 else console.log('ok    no regex lookbehind (older iPhones load the app)');
-const total = cases.length + ocrCases.length + 1;
+const total = cases.length + ocrCases.length + sumCases.length + titleCases.length + 1;
 console.log(failed ? `\n${failed} of ${total} failed` : `\nall ${total} passed`);
 process.exit(failed ? 1 : 0);
