@@ -2319,7 +2319,8 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     const ul = el('ul', { class: 'recs' });
     for (const r of recs) {
       const usedLine = el('span', { class: 'rec-line' }, '남은 재료: ');
-      r.used.filter((s) => !isStaple(s.name)).forEach((s, i) => {
+      // Closest 유통기한 first, so what needs using up is what you read first.
+      r.used.filter((s) => !isStaple(s.name)).sort((a, b) => (a.left === null) - (b.left === null) || (a.left ?? 0) - (b.left ?? 0)).forEach((s, i) => {
         if (i) usedLine.append(', ');
         usedLine.append(el('b', { class: s.left !== null && s.left <= 2 ? 'soon' : null }, s.name + (s.left !== null && s.left <= 5 ? ` (${leftText(s.left)})` : '')));
       });
