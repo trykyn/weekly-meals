@@ -115,7 +115,7 @@ if (iStart < 0 || iEnd < 0) throw new Error('ingKey not found in index.html');
 const sameIngredient = new Function(`const normName = (s) => String(s || '').replace(/\s+/g, '').toLowerCase();\n${html.slice(iStart, iEnd)}\nreturn (a, b) => sameIng(ingKey(a), ingKey(b));`)();
 const sameCases = [
   ['돼지고기 앞다리살', '돼지고기', true], ['Skyr 치즈', '치즈', true], ['다진 마늘', '마늘', true], ['다진마늘', '마늘', true],
-  ['익힌 닭고기', '닭고기', true], ['양송이 버섯', '양송이', true], ['계란', '계란', true],
+  ['익힌 닭고기', '닭고기', true], ['양송이 버섯', '양송이', true], ['계란', '계란', true], ['파 두대 다져서', '파', true], ['양파 반', '양파', true], ['양배추 익힌거', '양배추', true],
   ['양배추', '배추', false], ['감자칩', '감자', false], ['피자치즈', '치즈', false], ['파마산가루', '파', false], ['양파', '파', false],
 ];
 

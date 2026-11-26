@@ -2128,12 +2128,12 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     const k = normName(name);
     const plain = String(name || '').toLowerCase().replace(/\([^)]*\)/g, ' ');
     const forms = new Set([k, normName(plain)]);
-    for (const w of plain.split(/[\s,·/]+/)) if (w.length >= 2) forms.add(w);
+    for (const w of plain.split(/[\s,·/]+/)) if (w) forms.add(w); // "파 두대 다져서" has 파
     const bare = normName(plain).replace(PREP, '');
     if (bare.length >= 2) forms.add(bare);
     return { k, forms };
   }
-  const sameIng = (a, b) => a.k === b.k || (b.k.length >= 2 && a.forms.has(b.k)) || (a.k.length >= 2 && b.forms.has(a.k));
+  const sameIng = (a, b) => a.k === b.k || a.forms.has(b.k) || b.forms.has(a.k);
   window.sameIngredient = (a, b) => sameIng(ingKey(a), ingKey(b)); // for checking in the console
   // 유통기한 within 2 days counts most; 재료 with time left (or no date) count a little, so a long recipe that
   // happens to use many of them doesn't beat one that uses up what is about to go off.
