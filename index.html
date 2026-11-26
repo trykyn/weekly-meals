@@ -1443,11 +1443,11 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
   function haveChecker() {
     const c = window.cloud, live = connected();
     const owned = live ? c.shoppingNames() : new Set();
-    const stock = live ? c.stockItems().map((s) => normName(s.name)) : [];
+    const stock = live ? c.stockItems().map((s) => ingKey(s.name)) : [];
     return (name) => {
-      const k = normName(name);
+      const k = normName(name), me = ingKey(name);
       if (owned.has(String(name).trim().toLowerCase())) return '장보기 목록에 있어요';
-      if (stock.some((s) => sameKey(k, s))) return '구입한 것에 있어요';
+      if (stock.some((s) => sameIng(me, s))) return '구입한 것에 있어요';
       if (STAPLES.has(k)) return '기본 양념';
       return '';
     };
@@ -2120,9 +2120,24 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     '포도씨유', '참기름', '들기름', '후추', '후춧가루', '깨', '통깨', '참깨', '물엿', '올리고당', '식초', '맛술', '미림',
     'msg', '다시다', '굴소스', '케첩', '마요네즈', '물', '고춧가루', '고추가루', '다진마늘', '깨소금'].map(normName));
   const isStaple = (n) => STAPLES.has(normName(n));
-  // Same 재료 if one name contains the other ("돼지고기 앞다리살" ~ "돼지고기"); a and b are normName keys.
-  const sameKey = (a, b) => a === b || (b.length >= 2 && a.includes(b)) || (a.length >= 2 && b.includes(a));
-  const urgency = (left) => (left === null ? 1 : left <= 2 ? 3 : left <= 5 ? 2 : 1);
+  // Same 재료 when the names match, or one name is a whole word of the other ("돼지고기 앞다리살" ~
+  // "돼지고기", "Skyr 치즈" ~ "치즈"), or matches after a word like 다진/냉동 ("다진마늘" ~ "마늘").
+  // Not just any part of a word: 배추 isn't 양배추, 감자 isn't 감자칩, 치즈 isn't 피자치즈.
+  const PREP = /^(다진|깐|냉동|손질된|손질|채썬|익힌)/;
+  function ingKey(name) {
+    const k = normName(name);
+    const plain = String(name || '').toLowerCase().replace(/\([^)]*\)/g, ' ');
+    const forms = new Set([k, normName(plain)]);
+    for (const w of plain.split(/[\s,·/]+/)) if (w.length >= 2) forms.add(w);
+    const bare = normName(plain).replace(PREP, '');
+    if (bare.length >= 2) forms.add(bare);
+    return { k, forms };
+  }
+  const sameIng = (a, b) => a.k === b.k || (b.k.length >= 2 && a.forms.has(b.k)) || (a.k.length >= 2 && b.forms.has(a.k));
+  window.sameIngredient = (a, b) => sameIng(ingKey(a), ingKey(b)); // for checking in the console
+  // 유통기한 within 2 days counts most; 재료 with time left (or no date) count a little, so a long recipe that
+  // happens to use many of them doesn't beat one that uses up what is about to go off.
+  const urgency = (left) => (left === null ? 0.5 : left <= 2 ? 3 : left <= 5 ? 2 : 0.5);
 
   // Menus planned before, plus 레시피북 recipes not planned yet (with their 재료 once read).
   // Copies, so the shared menu memory is left as it is.
@@ -2141,34 +2156,73 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     return [...out.values()];
   }
   function recommend(stock, candidates) {
-    // Names are normalized once here; with a year of menus and a big book this runs many thousand comparisons.
-    const items = stock.map((s) => ({ s, k: normName(s.name), staple: isStaple(s.name) }));
-    const out = [];
+    // One entry per 재료: two packs of 계란 count once, with the closer 유통기한.
+    const byKey = new Map();
+    for (const s of stock) {
+      const k = normName(s.name), o = byKey.get(k);
+      if (!o || (s.left !== null && (o.left === null || s.left < o.left))) byKey.set(k, s);
+    }
+    // Names are keyed once here; with a year of menus and a big book this runs many thousand comparisons.
+    const items = [...byKey.values()].filter((s) => !isStaple(s.name)).map((s) => ({ s, key: ingKey(s.name) }));
+    const scored = [];
     for (const e of candidates) {
       const byName = !(e.ing && e.ing.list && e.ing.list.length);
-      const names = byName ? [] : e.ing.list.map((x) => x.name);
-      const keys = names.map(normName);
-      const nameKey = normName(e.name);
-      const usedItems = items.filter(({ k }) => (byName ? k.length >= 2 && nameKey.includes(k) : keys.some((n) => sameKey(n, k))));
-      if (!usedItems.some((x) => !x.staple)) continue;
-      const used = usedItems.map((x) => x.s);
-      const score = usedItems.reduce((t, x) => t + (x.staple ? 0.2 : urgency(x.s.left)), 0);
-      const missing = names.filter((n, i) => !STAPLES.has(keys[i]) && !items.some(({ k }) => sameKey(keys[i], k)));
-      out.push({ e, used, score, missing, byName });
+      const names = byName ? [] : e.ing.list.map((x) => x.name).filter((n) => !isStaple(n));
+      const keys = names.map(ingKey);
+      let used = [];
+      if (byName) {
+        const nameKey = normName(e.name);
+        used = items.filter((x) => x.key.k.length >= 2 && nameKey.includes(x.key.k));
+      } else {
+        // Each 재료 of the menu takes one 남은 재료 at most (the one closest to its 유통기한), so "치즈"
+        // doesn't count three kinds of cheese.
+        for (const kk of keys) {
+          const hit = items.filter((x) => !used.includes(x) && sameIng(kk, x.key)).sort((a, b) => urgency(b.s.left) - urgency(a.s.left))[0];
+          if (hit) used.push(hit);
+        }
+      }
+      if (!used.length) continue;
+      const missing = names.filter((n, i) => !items.some((x) => sameIng(keys[i], x.key)));
+      // How much of the menu is at home: a menu with everything there beats one that needs a lot more.
+      const cover = byName || !names.length ? 0.5 : (names.length - missing.length) / names.length;
+      scored.push({ e, items: used, used: used.map((x) => x.s), missing, byName, cover });
     }
-    return out
-      .sort((a, b) => b.score - a.score || a.missing.length - b.missing.length || b.e.count - a.e.count)
-      .slice(0, 10);
+    // Picked one at a time: 남은 재료 already used by a menu higher up count half for the next ones, so the
+    // list spreads over different 재료 instead of showing the same few (양파, 계란…) in every menu.
+    const weight = new Map();
+    const score = (r) => r.items.reduce((t, x) => t + urgency(x.s.left) * (weight.get(x) ?? 1), 0) + 2 * r.cover;
+    const out = [];
+    while (out.length < 10 && scored.length) {
+      let best = 0, bestScore = -1;
+      scored.forEach((r, i) => {
+        const s = score(r), b = scored[best];
+        if (s > bestScore + 1e-9 || (Math.abs(s - bestScore) < 1e-9 && (r.missing.length - b.missing.length || b.e.count - r.e.count) < 0)) { best = i; bestScore = s; }
+      });
+      const [r] = scored.splice(best, 1);
+      out.push(r);
+      for (const x of r.items) weight.set(x, (weight.get(x) ?? 1) / 2);
+    }
+    return out;
   }
 
   const useup = document.getElementById('useup');
   const useupBody = document.getElementById('useup-body');
   let useupOpen = false, reading = 0, bookReading = 0, bookReadTotal = 0, stockExpanded = false;
 
-  function openUseUp() {
+  async function openUseUp() {
     useupOpen = true;
     showSheet(useup);
     renderUseUp();
+    // The 레시피북 list may never have been opened on this phone: without it only menus planned before
+    // could be suggested (the same few every time). Read it first, then the recipes' 재료.
+    const url = bookUrl();
+    if (url && connected() && (!bookData || bookData.url !== url)) {
+      const wait = refreshBook();
+      renderUseUp();
+      await wait;
+      if (!useupOpen) return;
+      renderUseUp();
+    }
     readMissingIngredients();
   }
   function closeUseUp() {
@@ -2245,7 +2299,8 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
       more.hidden = false;
     });
 
-    if (reading > 0 || bookReading > 0) {
+    if (bookLoading) useupBody.append(loadingRow('레시피북을 불러오고 있어요…'));
+    else if (reading > 0 || bookReading > 0) {
       const what = bookReading > 0
         ? `레시피북 레시피의 재료를 읽고 있어요… ${bookReadTotal - bookReading} / ${bookReadTotal} (처음 한 번만 걸려요)`
         : `메뉴 링크 ${reading}개에서 재료를 읽고 있어요…`;

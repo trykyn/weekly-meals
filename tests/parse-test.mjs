@@ -108,6 +108,17 @@ const titleCases = [
   { name: 'empty stays empty', text: '', want: '' },
 ];
 
+// 남은 재료: which 재료 count as the same thing.
+const iStart = html.indexOf('  const PREP');
+const iEnd = html.indexOf('  window.sameIngredient');
+if (iStart < 0 || iEnd < 0) throw new Error('ingKey not found in index.html');
+const sameIngredient = new Function(`const normName = (s) => String(s || '').replace(/\s+/g, '').toLowerCase();\n${html.slice(iStart, iEnd)}\nreturn (a, b) => sameIng(ingKey(a), ingKey(b));`)();
+const sameCases = [
+  ['돼지고기 앞다리살', '돼지고기', true], ['Skyr 치즈', '치즈', true], ['다진 마늘', '마늘', true], ['다진마늘', '마늘', true],
+  ['익힌 닭고기', '닭고기', true], ['양송이 버섯', '양송이', true], ['계란', '계란', true],
+  ['양배추', '배추', false], ['감자칩', '감자', false], ['피자치즈', '치즈', false], ['파마산가루', '파', false], ['양파', '파', false],
+];
+
 let failed = 0;
 for (const c of cases) {
   const got = show(parseIngredients(c.text));
@@ -129,10 +140,15 @@ for (const c of titleCases) {
   if (got === c.want) console.log(`ok    title: ${c.name}`);
   else { failed++; console.log(`FAIL  title: ${c.name}\n      want: ${c.want}\n      got:  ${got}`); }
 }
+for (const [a, b, want] of sameCases) {
+  const got = sameIngredient(a, b);
+  if (got === want) console.log(`ok    same 재료: ${a} / ${b} → ${want}`);
+  else { failed++; console.log(`FAIL  same 재료: ${a} / ${b}\n      want: ${want}\n      got:  ${got}`); }
+}
 // Older iPhones (Safari before iOS 16.4) can't parse regex lookbehind; one in the page stops the whole app.
 const lookbehind = html.match(/.*\(\?<[=!].*/);
 if (lookbehind) { failed++; console.log(`FAIL  no regex lookbehind in index.html (older iPhones can't load it)\n      ${lookbehind[0].trim()}`); }
 else console.log('ok    no regex lookbehind (older iPhones load the app)');
-const total = cases.length + ocrCases.length + sumCases.length + titleCases.length + 1;
+const total = cases.length + ocrCases.length + sumCases.length + titleCases.length + sameCases.length + 1;
 console.log(failed ? `\n${failed} of ${total} failed` : `\nall ${total} passed`);
 process.exit(failed ? 1 : 0);
