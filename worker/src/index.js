@@ -320,16 +320,30 @@ async function readNotionBook(raw) {
 
 // Any other page: a schema.org Recipe if the site has one, otherwise the page text.
 async function readWebPage(u) {
-  const html = await pageText(await get(u.href));
+  // 만개의 레시피 shares m.10000recipe.com links, and that address sends an incomplete certificate chain
+  // that this server refuses; the www address has the same page with a proper one.
+  if (/^m\.10000recipe\.com$/i.test(u.hostname)) u = new URL(u.href.replace(/\/\/m\./i, "//www."));
+  let html;
+  try { html = await pageText(await get(u.href)); }
+  catch (e) {
+    // Other sites' mobile addresses can have the same problem: try www once.
+    if (!/^m\./i.test(u.hostname)) throw e;
+    html = await pageText(await get(u.href.replace(/\/\/m\./i, "//www.")));
+  }
   const title = metaContent(html, "og:title") || htmlToText((html.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || "");
   for (const m of html.matchAll(/<script[^>]+application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
     try {
-      const recipe = findRecipe(JSON.parse(m[1]));
-      if (recipe && Array.isArray(recipe.recipeIngredient)) {
+      // Line breaks typed into a recipe's description sit raw inside the JSON strings; as spaces it parses.
+      const recipe = findRecipe(JSON.parse(m[1].replace(/[\u0000-\u001f]+/g, " ")));
+      if (recipe && Array.isArray(recipe.recipeIngredient) && recipe.recipeIngredient.length) {
         return { kind: "web", title: recipe.name || title, text: `재료:\n${recipe.recipeIngredient.map((x) => `- ${x}`).join("\n")}` };
       }
     } catch {}
   }
+  // 만개의 레시피 without that data: its 재료 box, "이름" + "양" per line.
+  const rows = [...html.matchAll(/class="ingre_list_name"[^>]*>([\s\S]*?)<\/div>\s*<span class="ingre_list_ea"[^>]*>([\s\S]*?)<\/span>/gi)]
+    .map((m) => `- ${htmlToText(m[1])} ${htmlToText(m[2])}`.trim());
+  if (rows.length) return { kind: "web", title, text: `재료:\n${rows.join("\n")}` };
   const body = (html.match(/<body[^>]*>([\s\S]*)<\/body>/i) || [])[1] || html;
   return { kind: "web", title, text: htmlToText(body) };
 }
