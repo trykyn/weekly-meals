@@ -1108,7 +1108,7 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     const url = normUrl(raw);
     if (url === null) { hintEl.textContent = BAD_URL; hintEl.classList.add('err'); return; }
     const titled = nameInput.dataset.auto && nameInput.value === nameInput.dataset.auto;
-    hintEl.replaceChildren(linkIcon(url), titled ? `${PLATFORM_NAME[platform(url)]} 제목을 메뉴 이름으로 넣었어요 · 고쳐도 돼요`
+    hintEl.replaceChildren(linkIcon(url), titled ? `${platform(url) === 'link' ? '레시피' : PLATFORM_NAME[platform(url)]} 제목을 메뉴 이름으로 넣었어요 · 고쳐도 돼요`
       : `${PLATFORM_NAME[platform(url)]} 링크 · 주소는 숨기고 메뉴 이름을 누르면 열려요`);
   }
   const updateHint = (errText) => writeHint(fHint, fText, fUrl, errText);
@@ -1123,9 +1123,13 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     const m = nameInput.value.match(/https?:\/\/[^\s<>"']+/i);
     if (m && !urlInput.value.trim()) {
       urlInput.value = m[0];
-      nameInput.value = nameInput.value.replace(m[0], '').replace(/\s{2,}/g, ' ').trim();
+      const rest = nameInput.value.replace(m[0], '').replace(/\s{2,}/g, ' ').trim();
+      // Apps' share messages aren't a menu name ("이 레시피 어때요? 만개의 레시피에서 확인해보세요!"):
+      // leave the name empty so the recipe's own title fills it.
+      nameInput.value = SHARE_TEXT.test(rest) ? '' : rest;
     }
   }
+  const SHARE_TEXT = /어때요\?|확인해\s*보세요|보러\s*가기|에서\s*보기|공유(했|합)|추천해요|check (this|it) out|shared? (via|from)/i;
   fText.addEventListener('input', () => { takeLink(fText, fUrl); renderSuggest(fText, fSuggest, false); updateHint(); titleFromLink(fText, fUrl); });
   fKid.addEventListener('input', () => { takeLink(fKid, fKidUrl); renderSuggest(fKid, fKidSuggest, true); updateKidHint(); titleFromLink(fKid, fKidUrl); });
   fUrl.addEventListener('input', () => { updateHint(); titleFromLink(fText, fUrl); });
