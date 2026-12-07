@@ -14,7 +14,7 @@ const MAX_TEXT = 60000;
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const origin = request.headers.get("Origin") || "";
     const cors = {
       "Access-Control-Allow-Origin": ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0],
@@ -28,10 +28,11 @@ export default {
 
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     const path = new URL(request.url).pathname;
-    if (request.method !== "POST" || (path !== "/read" && path !== "/book")) return json({ error: "not_found" }, 404);
+    if (request.method !== "POST" || !["/read", "/book", "/save"].includes(path)) return json({ error: "not_found" }, 404);
 
+    const idToken = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
     try {
-      await verifyFirebaseToken((request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, ""));
+      await verifyFirebaseToken(idToken);
     } catch {
       return json({ error: "unauthorized" }, 401);
     }
@@ -40,6 +41,18 @@ export default {
     try { body = await request.json(); } catch { return json({ error: "bad_request" }, 400); }
     const url = String(body.url || "").trim().slice(0, 2000);
     if (!url) return json({ error: "bad_request" }, 400);
+
+    if (path === "/save") {
+      if (!env || !env.NOTION_TOKEN) return json({ error: "no_notion_token" }, 501);
+      // Only the family whose 레시피북 this is may add to it: the caller must be able to open the
+      // household (its code is the invitation) and that household's 레시피북 must be this link.
+      if (!(await householdBookIs(idToken, String(body.house || ""), url))) return json({ error: "forbidden" }, 403);
+      try { return json(await saveToNotionBook(env.NOTION_TOKEN, url, body.recipe || {})); }
+      catch (e) {
+        console.warn("save failed", String(e));
+        return json({ error: e.code || "save_failed" }, e.code === "no_access" ? 403 : 502);
+      }
+    }
 
     if (path === "/book") {
       try { return json(await readNotionBook(url)); }
@@ -316,6 +329,109 @@ async function readNotionBook(raw) {
     });
   }
   return { title: plain(page.properties && page.properties.title), books };
+}
+
+/* ---------- saving a recipe into the 레시피북 (official Notion API) ---------- */
+// Reading works without a key because the book is public; writing needs the family's Notion
+// integration key (worker secret NOTION_TOKEN), and the book's database shared with that integration.
+
+// The household (its code) can be opened with the caller's own sign-in and holds this 레시피북 link.
+async function householdBookIs(idToken, code, bookUrl) {
+  if (!/^[\w-]{4,64}$/.test(code)) return false;
+  try {
+    const r = await fetch(`https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT}/databases/(default)/documents/households/${code}?mask.fieldPaths=recipeBook`,
+      { headers: { Authorization: `Bearer ${idToken}` } });
+    if (!r.ok) return false;
+    const doc = await r.json();
+    return ((doc.fields || {}).recipeBook || {}).stringValue === bookUrl;
+  } catch { return false; }
+}
+
+async function notionApi(token, path, body) {
+  const r = await fetch(`https://api.notion.com/v1/${path}`, {
+    method: body ? "POST" : "GET",
+    headers: { Authorization: `Bearer ${token}`, "Notion-Version": "2022-06-28", "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const e = new Error(`notion ${r.status} ${data.code || ""} ${data.message || ""}`);
+    // 404 / 403: the database isn't shared with the integration (Notion answers "not found" then).
+    e.code = r.status === 404 || r.status === 403 || r.status === 401 ? "no_access" : "save_failed";
+    throw e;
+  }
+  return data;
+}
+
+// The book page's first database (the block that holds it; Notion's API calls that the database id).
+async function bookDatabaseId(raw) {
+  const u = new URL(raw);
+  const notion = notionPage(u);
+  if (!notion) throw new Error("no page id");
+  const chunk = await notion.call("loadCachedPageChunk", { page: { id: notion.pageId }, limit: 100, cursor: { stack: [] }, chunkNumber: 0, verticalColumns: false });
+  const rm = chunk.recordMap || {};
+  const page = unwrap((rm.block || {})[notion.pageId]);
+  if (!page) throw new Error("page not public");
+  if (page.type === "collection_view_page") return page.id;
+  for (const id of page.content || []) {
+    const b = unwrap((rm.block || {})[id]);
+    if (b && (b.type === "collection_view" || b.type === "collection_view_page")) return b.id;
+  }
+  throw new Error("no database on the book page");
+}
+
+const textPieces = (s, link) => {
+  const out = [];
+  for (let t = String(s || ""); t; t = t.slice(1900)) out.push({ type: "text", text: { content: t.slice(0, 1900), link: link ? { url: link } : null } });
+  return out;
+};
+const nBlock = (type, text, extra = {}) => ({ object: "block", type, [type]: { rich_text: text ? textPieces(text) : [], ...extra } });
+const divider = () => ({ object: "block", type: "divider", divider: {} });
+const list = (a, n) => (Array.isArray(a) ? a : []).map((x) => String(x || "").trim()).filter(Boolean).slice(0, n);
+
+// recipe: { name, link, linkLabel, category, summary, ingredients[], tips[], steps[], caption }
+// A new page in the same order as the book's own form: 완성 요리 · 재료 · 주의사항 · 요리 방법 · 레퍼런스.
+async function saveToNotionBook(token, bookUrl, recipe) {
+  const name = String(recipe.name || "").trim().slice(0, 200);
+  if (!name) throw Object.assign(new Error("no name"), { code: "bad_request" });
+  const link = /^https?:\/\//i.test(recipe.link || "") ? String(recipe.link).slice(0, 1900) : "";
+  const dbId = await bookDatabaseId(bookUrl);
+  const db = await notionApi(token, `databases/${dbId}`);
+
+  const props = {};
+  const entries = Object.entries(db.properties || {});
+  const find = (type, re) => (entries.find(([n, p]) => p.type === type && (!re || re.test(n))) || [])[0];
+  props[find("title")] = { title: textPieces(name) };
+  const catProp = find("select", /분류|카테고리|종류|category/i);
+  const cat = String(recipe.category || "");
+  if (catProp && cat && db.properties[catProp].select.options.some((o) => o.name === cat)) props[catProp] = { select: { name: cat } };
+  const dateProp = find("date", /날짜|date/i);
+  if (dateProp) props[dateProp] = { date: { start: new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Berlin" }) } };
+  const fileProp = find("files"), urlProp = find("url");
+  if (link && fileProp) props[fileProp] = { files: [{ type: "external", name: String(recipe.linkLabel || "원문").slice(0, 90), external: { url: link } }] };
+  else if (link && urlProp) props[urlProp] = { url: link };
+
+  const ingredients = list(recipe.ingredients, 40), tips = list(recipe.tips, 10), steps = list(recipe.steps, 30);
+  const caption = String(recipe.caption || "").trim().slice(0, 12000);
+  const children = [
+    nBlock("heading_2", "완성 요리"), divider(), nBlock("paragraph", String(recipe.summary || "").slice(0, 1900)),
+    nBlock("heading_2", "재료"), divider(),
+    ...(ingredients.length ? ingredients : [""]).map((x) => nBlock("to_do", x, { checked: false })),
+    nBlock("paragraph", ""),
+    nBlock("heading_3", "주의사항"), divider(), ...tips.map((x) => nBlock("bulleted_list_item", x)),
+    nBlock("paragraph", ""),
+    nBlock("heading_2", "요리 방법"), divider(),
+    ...(steps.length ? steps.map((x) => nBlock("numbered_list_item", x)) : [nBlock("paragraph", "레퍼런스의 원문 글을 참고해 주세요.")]),
+    nBlock("paragraph", ""),
+    nBlock("heading_2", "레퍼런스"), divider(),
+  ];
+  if (link) children.push({ object: "block", type: "paragraph", paragraph: { rich_text: textPieces(recipe.linkLabel || link, link) } });
+  if (caption) {
+    const paras = caption.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean).slice(0, 60);
+    children.push({ object: "block", type: "toggle", toggle: { rich_text: textPieces("원문 글"), children: paras.map((p) => nBlock("paragraph", p)) } });
+  }
+  const page = await notionApi(token, "pages", { parent: { database_id: dbId }, properties: props, children });
+  return { url: page.url, id: page.id };
 }
 
 // Any other page: a schema.org Recipe if the site has one, otherwise the page text.

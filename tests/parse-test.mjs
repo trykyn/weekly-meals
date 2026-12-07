@@ -119,6 +119,23 @@ const sameCases = [
   ['양배추', '배추', false], ['감자칩', '감자', false], ['피자치즈', '치즈', false], ['파마산가루', '파', false], ['양파', '파', false],
 ];
 
+// 레시피북에 저장: steps, tips and the opening line of a caption.
+const pEnd = html.indexOf('  window.parseSteps = parseSteps;');
+if (pEnd < 0) throw new Error('parseSteps not found in index.html');
+const parseSteps = new Function(`const window = {};\n${html.slice(start, pEnd)}\nreturn parseSteps;`)();
+const stepCases = [
+  {
+    name: 'reel caption: 만드는 법 heading, numbered steps with emoji, a tip, hashtags end it',
+    text: '초간단 계란볶음밥 만들어봤어요\n재료: 밥 1공기, 계란 2개, 대파 1/2대\n\n만드는 법\n1. 대파를 기름에 볶아 파기름을 내요\n2) 계란을 넣고 스크램블해요\n③ 밥을 넣고 1.5분 볶아요\n💡팁: 굴소스를 조금 넣으면 더 맛있어요\n#볶음밥 #자취요리',
+    want: { steps: ['대파를 기름에 볶아 파기름을 내요', '계란을 넣고 스크램블해요', '밥을 넣고 1.5분 볶아요'], tips: ['굴소스를 조금 넣으면 더 맛있어요'], summary: '초간단 계란볶음밥 만들어봤어요' },
+  },
+  {
+    name: 'no heading: numbered lines are the steps',
+    text: '재료\n두부 1모\n간장 2큰술\n1. 두부를 굽는다\n2. 양념을 붓고 졸인다',
+    want: { steps: ['두부를 굽는다', '양념을 붓고 졸인다'], tips: [], summary: '' },
+  },
+];
+
 let failed = 0;
 for (const c of cases) {
   const got = show(parseIngredients(c.text));
@@ -145,10 +162,15 @@ for (const [a, b, want] of sameCases) {
   if (got === want) console.log(`ok    same 재료: ${a} / ${b} → ${want}`);
   else { failed++; console.log(`FAIL  same 재료: ${a} / ${b}\n      want: ${want}\n      got:  ${got}`); }
 }
+for (const c of stepCases) {
+  const got = JSON.stringify(parseSteps(c.text)), want = JSON.stringify(c.want);
+  if (got === want) console.log(`ok    steps: ${c.name}`);
+  else { failed++; console.log(`FAIL  steps: ${c.name}\n      want: ${want}\n      got:  ${got}`); }
+}
 // Older iPhones (Safari before iOS 16.4) can't parse regex lookbehind; one in the page stops the whole app.
 const lookbehind = html.match(/.*\(\?<[=!].*/);
 if (lookbehind) { failed++; console.log(`FAIL  no regex lookbehind in index.html (older iPhones can't load it)\n      ${lookbehind[0].trim()}`); }
 else console.log('ok    no regex lookbehind (older iPhones load the app)');
-const total = cases.length + ocrCases.length + sumCases.length + titleCases.length + sameCases.length + 1;
+const total = cases.length + ocrCases.length + sumCases.length + titleCases.length + sameCases.length + stepCases.length + 1;
 console.log(failed ? `\n${failed} of ${total} failed` : `\nall ${total} passed`);
 process.exit(failed ? 1 : 0);

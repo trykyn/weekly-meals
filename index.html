@@ -274,6 +274,18 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
 .gather-body .day-pick label.empty-day { opacity: .45; }
 .g-toggle { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--muted); }
 .g-toggle input { width: 18px; height: 18px; accent-color: var(--yolk-strong); }
+.book-save { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 12px; border-top: 1px dashed var(--line); }
+.book-save select {
+  height: 36px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--ink); font-size: 14px;
+}
+.book-save select:disabled { opacity: .5; }
+/* A short note at the bottom of the screen (레시피북에 저장했어요). */
+.toast {
+  position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom, 0px)); transform: translateX(-50%);
+  z-index: 60; max-width: min(420px, calc(100% - 32px)); padding: 10px 16px; border-radius: 12px;
+  background: var(--ink); color: var(--surface); font-size: 14px; line-height: 1.45; box-shadow: var(--shadow);
+}
 .g-ing { display: flex; flex-direction: column; min-width: 0; }
 .g-for { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .book-tag {
@@ -634,6 +646,11 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
         <p class="hint photo-note" id="f-kid-photo-note" hidden></p>
       </div>
       <p class="hint" id="f-kid-hint"></p>
+    </div>
+    <!-- A link that isn't in the 레시피북 yet (릴스, 유튜브, 블로그): also write it into the book in Notion -->
+    <div class="book-save" id="f-book" hidden>
+      <label class="g-toggle" for="f-book-on"><input type="checkbox" id="f-book-on"> 레시피북에도 저장</label>
+      <select id="f-book-cat" aria-label="레시피북 분류"></select>
     </div>
     <div class="sheet-actions">
       <button type="button" class="btn danger" id="f-delete" hidden>삭제</button>
@@ -1046,6 +1063,10 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     renderSuggest(fKid, fKidSuggest, true);
     updateHint();
     updateKidHint();
+    fBookCat.value = '';
+    updateBookSave();
+    // The 레시피북 list tells which links are in it already; read it if this phone doesn't have it yet.
+    if (bookUrl() && connected() && (!bookData || bookData.url !== bookUrl())) refreshBook().then(updateBookSave);
     draftAtOpen = draft();
     showSheet(sheet);
     setTimeout(() => (forKid ? fKid : fText).focus(), 30);
@@ -1090,6 +1111,94 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     if (returnFocus && document.contains(returnFocus)) returnFocus.focus();
   }
 
+  /* ---------- 레시피북에도 저장: a link's recipe written into the Notion book ---------- */
+  // Shown for links that aren't a 레시피북 recipe yet (릴스, 유튜브, 블로그…). Ticked by default; the
+  // choice is remembered on this phone.
+  const fBook = document.getElementById('f-book');
+  const fBookOn = document.getElementById('f-book-on');
+  const fBookCat = document.getElementById('f-book-cat');
+  fBookOn.checked = local.get('book-save', true);
+  fBookOn.addEventListener('change', () => { local.put('book-save', fBookOn.checked); updateBookSave(); });
+  const isNotionLink = (u) => { try { return /(^|\.)notion\.(so|site|com)$/i.test(new URL(u).hostname); } catch { return false; } };
+  function bookWorthy(name, url) {
+    if (!url || isNotionLink(url)) return false;
+    return !bookRecipes().some((r) => r.link === url || (name && normName(r.title) === normName(name)));
+  }
+  // The menus in the window that would go into the book: [{ text, url }].
+  const bookLinks = () => [[fText, fUrl], [fKid, fKidUrl]]
+    .map(([n, u]) => ({ text: n.value.trim(), url: u.value.trim() ? normUrl(u.value) : '' }))
+    .filter((m) => m.url && bookWorthy(m.text, m.url));
+  function updateBookSave() {
+    const ready = connected() && bookUrl() && window.cloud.house && bookData && bookData.data && bookData.url === bookUrl();
+    fBook.hidden = !(editing && ready && bookLinks().length);
+    if (fBook.hidden) return;
+    const cats = (bookData.data.books[0] || {}).categories || [];
+    if (fBookCat.dataset.for !== cats.join('|')) {
+      fBookCat.dataset.for = cats.join('|');
+      fBookCat.replaceChildren(el('option', { value: '' }, '분류 없이'), ...cats.map((c) => el('option', { value: c }, c)));
+    }
+    fBookCat.disabled = !fBookOn.checked;
+  }
+
+  // A short note at the bottom of the screen.
+  let toastEl = null, toastTimer = 0;
+  function toast(text, stay) {
+    if (!toastEl) { toastEl = el('div', { class: 'toast', role: 'status' }); document.body.append(toastEl); }
+    toastEl.textContent = text;
+    toastEl.hidden = false;
+    clearTimeout(toastTimer);
+    if (!stay) toastTimer = setTimeout(() => { toastEl.hidden = true; }, 4000);
+  }
+
+  // Reads the link (재료, steps, the caption itself), writes a new page into the 레시피북 in the book's
+  // own form, then points the menus that used the link at that page (it keeps the link inside).
+  async function saveToBook(m, category) {
+    const book = bookUrl(), house = window.cloud && window.cloud.house;
+    if (!book || !house || !connected()) return;
+    toast(`'${m.text}' 레시피를 레시피북에 쓰고 있어요…`, true);
+    let r = null;
+    try { r = await readLink(m.url); } catch (err) { console.warn('read', m.url, err); }
+    const name = m.text === defaultLabel(m.url) && r && r.title ? r.title : m.text;
+    const list = (m.ing && m.ing.list && m.ing.list.length ? m.ing.list : r && r.list) || [];
+    const { steps, tips, summary } = parseSteps(r ? r.text : '');
+    const recipe = {
+      name, link: m.url, linkLabel: `${PLATFORM_NAME[platform(m.url)]} 원문`, category, summary, steps, tips,
+      ingredients: list.map((x) => `${x.name} ${x.amount || ''}`.trim()), caption: r ? r.text : '',
+    };
+    try {
+      const { ok, status, data } = await callReader('/save', book, { house, recipe });
+      if (!ok || !data || !data.url) {
+        const why = status === 401 ? EXPIRED
+          : data && (data.error === 'no_notion_token' || data.error === 'no_access') ? '노션 레시피북에 쓰는 연결이 아직 안 돼 있어요. 연결한 뒤 다시 저장해 주세요.'
+          : data && data.error === 'forbidden' ? '이 레시피북에는 저장할 수 없어요.'
+          : '레시피북에 저장하지 못했어요. 잠시 뒤 메뉴를 열어 다시 저장해 주세요.';
+        toast(why);
+        return;
+      }
+      if (list.length) { bookIng[notionId(data.url)] = { list, at: Date.now() }; local.put('book-ing', bookIng); }
+      relinkMenus(m.url, data.url, name);
+      toast(`'${name}' 레시피를 레시피북에 저장했어요.`);
+      refreshBook(true);
+    } catch (err) {
+      console.warn('save', err);
+      toast('인터넷 연결을 확인해 주세요. 레시피북에 저장하지 못했어요.');
+    }
+  }
+  // Menus planned with the link now open the 레시피북 page (a "유튜브 영상" name gets the recipe's).
+  function relinkMenus(from, to, name) {
+    for (const key of Object.keys(days)) {
+      const day = clone(days[key]);
+      let changed = false;
+      for (const mm of MEALS) for (const x of day[mm.key] || []) {
+        if (x.url !== from) continue;
+        x.url = to;
+        if (x.text === defaultLabel(from)) x.text = name;
+        changed = true;
+      }
+      if (changed) saveDay(key, day);
+    }
+  }
+
   // The line under a name + link: the link's site, or what is remembered for that name.
   function writeHint(hintEl, nameInput, urlInput, errText) {
     hintEl.classList.toggle('err', !!errText);
@@ -1130,10 +1239,10 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     }
   }
   const SHARE_TEXT = /어때요\?|확인해\s*보세요|보러\s*가기|에서\s*보기|공유(했|합)|추천해요|check (this|it) out|shared? (via|from)/i;
-  fText.addEventListener('input', () => { takeLink(fText, fUrl); renderSuggest(fText, fSuggest, false); updateHint(); titleFromLink(fText, fUrl); });
-  fKid.addEventListener('input', () => { takeLink(fKid, fKidUrl); renderSuggest(fKid, fKidSuggest, true); updateKidHint(); titleFromLink(fKid, fKidUrl); });
-  fUrl.addEventListener('input', () => { updateHint(); titleFromLink(fText, fUrl); });
-  fKidUrl.addEventListener('input', () => { updateKidHint(); titleFromLink(fKid, fKidUrl); });
+  fText.addEventListener('input', () => { takeLink(fText, fUrl); renderSuggest(fText, fSuggest, false); updateHint(); titleFromLink(fText, fUrl); updateBookSave(); });
+  fKid.addEventListener('input', () => { takeLink(fKid, fKidUrl); renderSuggest(fKid, fKidSuggest, true); updateKidHint(); titleFromLink(fKid, fKidUrl); updateBookSave(); });
+  fUrl.addEventListener('input', () => { updateHint(); titleFromLink(fText, fUrl); updateBookSave(); });
+  fKidUrl.addEventListener('input', () => { updateKidHint(); titleFromLink(fKid, fKidUrl); updateBookSave(); });
 
   // A link with no menu name: once the link is read, its title (video, Notion page, blog post) becomes the
   // name, and the 재료 found are kept for saving. Waits a moment so typing a link doesn't read every letter.
@@ -1149,6 +1258,7 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
       const untouched = draft() === draftAtOpen;
       nameInput.value = nameInput.dataset.auto = r.title;
       if (untouched) draftAtOpen = draft(); // a title filled in by itself isn't the person's writing
+      updateBookSave();
       (nameInput === fKid ? updateKidHint : updateHint)();
     }, 400));
   }
@@ -1244,10 +1354,12 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
       if (other.text || other.url) {
         dest[meal].push(newEntry(withMemory({ text: other.text || defaultLabel(other.url), url: other.url, kid: !editing.kid, photoIng: other.photo })));
       }
+      const toBook = bookPicks(dest[meal].filter((x) => x.url === mine.url || x.url === other.url));
       closeEditor();
       saveDay(key, day);
       if (dest !== day) saveDay(toKey, dest);
       nameLater(toKey, [mine.url, other.url]);
+      toBook.forEach((m) => saveToBook(m, fBookCat.value));
       return;
     }
 
@@ -1258,6 +1370,7 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     const keys = [...dayPick.querySelectorAll('input:checked')].map((x) => x.value);
     if (!keys.length) { updateHint('날짜를 하나 이상 골라 주세요'); return; }
     const entries = menus.map(withMemory);
+    const toBook = bookPicks(entries);
     closeEditor();
     for (const k of keys) {
       const day = prepared(k);
@@ -1265,7 +1378,11 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
       saveDay(k, day);
       nameLater(k, entries.map((m) => m.url));
     }
+    toBook.forEach((m) => saveToBook(m, fBookCat.value));
   });
+  // Menus of this save that go into the 레시피북 too (once per link), when that box is ticked.
+  const bookPicks = (ms) => (fBook.hidden || !fBookOn.checked ? [] : ms.filter((m, i) => m.url && bookWorthy(m.text, m.url)
+    && ms.findIndex((x) => x.url === m.url) === i).map((m) => ({ text: m.text, url: m.url, ing: m.ing })));
 
   fDelete.addEventListener('click', () => {
     if (!editing || !editing.id) return;
@@ -1287,7 +1404,7 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
   const READER = 'https://weekly-meals-reader.weekly-meals-reader.workers.dev';
   // One call to that server, signed with the sign-in token. Gives up after 25 s so a stuck page can't
   // leave a spinner running. Resolves { ok, status, data }; rejects when offline or timed out.
-  async function callReader(path, url) {
+  async function callReader(path, url, extra) {
     const token = await window.cloud.idToken();
     const stop = new AbortController();
     const timer = setTimeout(() => stop.abort(), 25000);
@@ -1295,7 +1412,7 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
       const r = await fetch(READER + path, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
-        body: JSON.stringify({ url }),
+        body: JSON.stringify({ url, ...extra }),
         signal: stop.signal,
       });
       return { ok: r.ok, status: r.status, data: await r.json().catch(() => null) };
@@ -1405,6 +1522,40 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     return out;
   }
   window.parseIngredients = parseIngredients; // handy for checking a recipe text in the console
+
+  // The rest of a recipe text for the 레시피북: the steps (after "만드는 법" and the like, or numbered
+  // lines), tips (lines starting with 팁/주의/포인트), and a first line that says what the dish is.
+  function parseSteps(text) {
+    const lines = String(text || '').split(/\r?\n/).map((l) => l.trim());
+    const STEP_HEAD = /^[^\p{L}\p{N}]*(만드는\s*(법|방법)?|만들기|조리\s*(법|방법|순서)|요리\s*(법|순서|방법)|레시피\s*(순서|방법)?|순서|방법|how\s*to|directions|instructions|method)[\s:：\]】)]*$/iu;
+    const NUMBERED = /^(\d{1,2}\s*[.)](?!\d)|\(\d{1,2}\)|[①-⑳]|step\s*\d+[.:)]?)\s*/i;
+    const TIP = /^[^\p{L}\p{N}]*(꿀팁|팁|tip|주의|포인트|point)[\s:：.)\]】!-]*/iu;
+    const BULLET = /^[-–•·*▶►➡→👉✔✅☑✓🔸🔹▪◾️\s]+/u;
+    const clean = (l) => l.replace(BULLET, '').replace(NUMBERED, '').trim();
+    const junk = (l) => !l || l.startsWith('#') || /^(#\S+\s*)+$/.test(l);
+    const head = lines.findIndex((l) => l.length <= 24 && STEP_HEAD.test(l));
+    const steps = [], tips = [];
+    let inTips = false;
+    const from = head >= 0 ? lines.slice(head + 1) : lines.filter((l) => NUMBERED.test(l.replace(BULLET, '')));
+    for (const l of from) {
+      if (junk(l)) { if (l.startsWith('#')) break; continue; }
+      if (head >= 0 && RE_HEAD.test(l) && l.length <= 15) break; // another 재료 list starts
+      const tip = l.match(TIP);
+      if (tip) {
+        inTips = true;
+        const rest = l.slice(tip[0].length).trim();
+        if (rest) tips.push(clean(rest));
+        continue;
+      }
+      if (inTips && !NUMBERED.test(l.replace(BULLET, ''))) tips.push(clean(l));
+      else { inTips = false; const s = clean(l); if (s.length >= 2) steps.push(s); }
+    }
+    // The opening line, when it reads like a sentence about the dish (not a heading or a 재료 line).
+    const first = lines.find((l) => l && !junk(l)) || '';
+    const summary = first.length >= 6 && first.length <= 120 && !RE_HEAD.test(first) && !STEP_HEAD.test(first) && !UNIT_RE.test(first) ? first : '';
+    return { steps: steps.slice(0, 30), tips: tips.slice(0, 10), summary };
+  }
+  window.parseSteps = parseSteps;
 
   // Amounts of one 재료 from several menus, added up where the unit is the same: "1개", "2개" → "3개";
   // "1/4모", "1/4모" → "1/2모". Different units and words stay side by side: "1개 + 200g + 약간".
@@ -2001,7 +2152,7 @@ button.chip:hover { border-color: var(--yolk-strong); background: var(--yolk-sof
     if (!linkReads.has(url)) {
       const p = callReader('/read', url).then(({ ok, status, data }) => {
         if (!ok || !data) throw new Error('read ' + status);
-        const r = { title: cleanTitle(data.title), list: parseIngredients(data.text) };
+        const r = { title: cleanTitle(data.title), list: parseIngredients(data.text), text: String(data.text || ''), kind: data.kind };
         linkDone.set(url, r);
         return r;
       });
